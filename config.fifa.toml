@@ -1,0 +1,87 @@
+# =============================================================================
+# MoneyPrinterTurbo — FIFA 2026 World Cup Edition
+# =============================================================================
+# This config is pre-optimised for generating YouTube Shorts about the
+# 2026 FIFA World Cup.  Copy it to  config.toml  and fill in your API keys.
+#
+# Usage:
+#   1. Copy this file:  copy config.fifa.toml config.toml
+#   2. Fill in your VoidAI API key below
+#   3. Fill in your Pexels API key (free: https://www.pexels.com/api/)
+#   4. Run:  python -m streamlit run webui/Main.py
+# =============================================================================
+
+[app]
+video_source = "pexels"
+hide_config = false
+edge_tts_timeout = 30
+tls_verify = true
+
+# ── Pexels API Key ──────────────────────────────────────────────────────────
+# Register (free) at https://www.pexels.com/api/ to get your key.
+# REQUIRED for stock football footage.
+pexels_api_keys = []
+
+pixabay_api_keys = []
+coverr_api_keys = []
+
+# ── LLM Provider ────────────────────────────────────────────────────────────
+# Using VoidAI (OpenAI-compatible) for script generation.
+llm_provider = "voidai"
+
+# ── VoidAI Settings ─────────────────────────────────────────────────────────
+# Rotating API key pool — when one key hits rate limit, the next one is used.
+# Add as many keys as you have. Get keys at https://voidai.app
+voidai_api_keys = [
+    "sk-voidai-key1",
+    "sk-voidai-key2",
+]
+voidai_base_url = "https://api.voidai.app/v1"
+voidai_model_name = "gpt-5.1"
+
+# ── Subtitle Provider ───────────────────────────────────────────────────────
+subtitle_provider = "edge"
+
+# ── Video Settings ──────────────────────────────────────────────────────────
+# Optimised for YouTube Shorts
+# material_directory = ""   # default: ./storage/cache_videos
+
+# ── Task Concurrency ────────────────────────────────────────────────────────
+max_concurrent_tasks = 3
+max_queued_tasks = 50
+
+
+[whisper]
+model_size = "large-v3"
+device = "CPU"
+compute_type = "int8"
+
+
+[proxy]
+# Uncomment if you need a proxy
+# http = "http://10.10.1.10:3128"
+# https = "http://10.10.1.10:1080"
+
+
+[azure]
+speech_key = ""
+speech_region = ""
+
+
+[siliconflow]
+api_key = ""
+
+
+[ui]
+hide_log = false
+
+# ── FIFA 2026 Defaults ──────────────────────────────────────────────────────
+# These are auto-set when you enable FIFA mode in the WebUI,
+# but they also serve as sensible defaults for CLI / API usage.
+voice_name = "en-US-JennyNeural-Female"
+font_name = "MicrosoftYaHeiBold.ttc"
+font_size = 70
+text_fore_color = "#FFFFFF"
+subtitle_position = "bottom"
+subtitle_background_enabled = true
+subtitle_background_color = "#000000"

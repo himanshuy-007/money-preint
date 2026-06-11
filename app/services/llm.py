@@ -1,6 +1,8 @@
 import json
 import logging
 import re
+import threading
+import time
 import requests
 from typing import List
 
@@ -19,6 +21,91 @@ MAX_SCRIPT_PROMPT_LENGTH = 2000
 MAX_SCRIPT_SYSTEM_PROMPT_LENGTH = 8000
 _THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
 _UNCLOSED_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*$", re.IGNORECASE | re.DOTALL)
+
+
+# ---------------------------------------------------------------------------
+# VoidAI Rotating API Key Manager
+# ---------------------------------------------------------------------------
+class _VoidAIKeyRotator:
+    """Round-robin key rotation with per-key rate-limit cooldown.
+
+    When a key hits a 429, it is put on cooldown for `cooldown_seconds`.
+    The next call picks the next available key. If ALL keys are on cooldown,
+    it sleeps until the earliest cooldown expires, then retries.
+    """
+
+    def __init__(self, cooldown_seconds: int = 60):
+        self._lock = threading.Lock()
+        self._index = 0
+        self._cooldown_seconds = cooldown_seconds
+        # key_hash -> timestamp when cooldown expires
+        self._rate_limited: dict[str, float] = {}
+
+    def _get_keys(self) -> list[str]:
+        """Load keys from config, supporting both list and single-key formats."""
+        keys = config.app.get("voidai_api_keys", [])
+        if isinstance(keys, str):
+            keys = [keys] if keys.strip() else []
+        # Fallback: also check legacy single-key field
+        if not keys:
+            single_key = config.app.get("voidai_api_key", "")
+            if single_key:
+                keys = [single_key]
+        return [k for k in keys if k and k.strip()]
+
+    def get_next_key(self) -> str:
+        """Return the next available key, waiting if all are rate-limited."""
+        keys = self._get_keys()
+        if not keys:
+            raise ValueError(
+                "VoidAI: no API keys configured. Set voidai_api_keys in config.toml."
+            )
+
+        with self._lock:
+            now = time.time()
+            # Try each key starting from current index
+            for attempt in range(len(keys)):
+                idx = (self._index + attempt) % len(keys)
+                key = keys[idx]
+                cooldown_until = self._rate_limited.get(key, 0)
+                if now >= cooldown_until:
+                    self._index = (idx + 1) % len(keys)
+                    return key
+
+            # ALL keys rate-limited — find the one that expires soonest
+            earliest_key = min(keys, key=lambda k: self._rate_limited.get(k, 0))
+            wait_time = self._rate_limited[earliest_key] - now
+
+        if wait_time > 0:
+            logger.warning(
+                f"VoidAI: all {len(keys)} keys rate-limited. "
+                f"Waiting {wait_time:.1f}s for cooldown..."
+            )
+            time.sleep(wait_time + 0.5)
+
+        return self.get_next_key()  # Retry after sleeping
+
+    def mark_rate_limited(self, key: str):
+        """Put a key on cooldown after a 429 response."""
+        with self._lock:
+            until = time.time() + self._cooldown_seconds
+            self._rate_limited[key] = until
+            keys = self._get_keys()
+            # Mask the key for logging
+            masked = key[:12] + "..." + key[-4:] if len(key) > 20 else key
+            logger.warning(
+                f"VoidAI: key {masked} rate-limited, "
+                f"cooldown {self._cooldown_seconds}s. "
+                f"{len(keys)} keys in pool."
+            )
+
+    def mark_available(self, key: str):
+        """Clear cooldown for a key (successful request)."""
+        with self._lock:
+            self._rate_limited.pop(key, None)
+
+
+_voidai_rotator = _VoidAIKeyRotator(cooldown_seconds=60)
 
 DEFAULT_SCRIPT_SYSTEM_PROMPT = """
 # Role: Video Script Generator
@@ -250,6 +337,15 @@ def _generate_response(prompt: str) -> str:
                 base_url = config.app.get("deepseek_base_url")
                 if not base_url:
                     base_url = "https://api.deepseek.com"
+            elif llm_provider == "voidai":
+                # Use rotating API key pool
+                api_key = _voidai_rotator.get_next_key()
+                model_name = config.app.get("voidai_model_name")
+                base_url = config.app.get("voidai_base_url", "")
+                if not base_url:
+                    base_url = "https://api.voidai.app/v1"
+                if not model_name:
+                    model_name = "gpt-5.1"
             elif llm_provider == "modelscope":
                 api_key = config.app.get("modelscope_api_key")
                 model_name = config.app.get("modelscope_model_name")
@@ -310,7 +406,7 @@ def _generate_response(prompt: str) -> str:
             elif llm_provider == "litellm":
                 model_name = config.app.get("litellm_model_name")
 
-            if llm_provider not in ["pollinations", "ollama", "litellm"]:  # Skip validation for providers that don't require API key
+            if llm_provider not in ["pollinations", "ollama", "litellm"]:  # Skip validation for providers that don't require API key  # noqa: E501
                 if not api_key:
                     raise ValueError(
                         f"{llm_provider}: api_key is not set, please set it in the config.toml file."
@@ -531,21 +627,49 @@ def _generate_response(prompt: str) -> str:
                     base_url=base_url,
                 )
 
-            response = client.chat.completions.create(
-                model=model_name, messages=[{"role": "user", "content": prompt}]
-            )
-            if response:
-                if isinstance(response, ChatCompletion):
-                    return _extract_chat_completion_text(response, llm_provider)
-                else:
-                    raise Exception(
-                        f'[{llm_provider}] returned an invalid response: "{response}", please check your network '
-                        f"connection and try again."
+            # VoidAI: retry with next key on rate limit (429)
+            max_key_retries = 4 if llm_provider == "voidai" else 1
+            last_error = None
+            for _key_attempt in range(max_key_retries):
+                try:
+                    response = client.chat.completions.create(
+                        model=model_name, messages=[{"role": "user", "content": prompt}]
                     )
-            else:
-                raise Exception(
-                    f"[{llm_provider}] returned an empty response, please check your network connection and try again."
-                )
+                    if response:
+                        if isinstance(response, ChatCompletion):
+                            # Mark key as available on success
+                            if llm_provider == "voidai":
+                                _voidai_rotator.mark_available(api_key)
+                            return _extract_chat_completion_text(response, llm_provider)
+                        else:
+                            raise Exception(
+                                f'[{llm_provider}] returned an invalid response: "{response}", please check your network '
+                                f"connection and try again."
+                            )
+                    else:
+                        raise Exception(
+                            f"[{llm_provider}] returned an empty response, please check your network connection and try again."
+                        )
+                except Exception as key_err:
+                    last_error = key_err
+                    err_str = str(key_err)
+                    # Check for rate limit (429) or quota exceeded
+                    if llm_provider == "voidai" and (
+                        "429" in err_str
+                        or "rate" in err_str.lower()
+                        or "quota" in err_str.lower()
+                        or "too many" in err_str.lower()
+                    ):
+                        _voidai_rotator.mark_rate_limited(api_key)
+                        if _key_attempt < max_key_retries - 1:
+                            api_key = _voidai_rotator.get_next_key()
+                            client = OpenAI(api_key=api_key, base_url=base_url)
+                            logger.info(f"VoidAI: retrying with next key (attempt {_key_attempt + 2}/{max_key_retries})")
+                            continue
+                    raise
+
+            if last_error:
+                raise last_error
 
         return _normalize_text_response(content, llm_provider)
     except Exception as e:

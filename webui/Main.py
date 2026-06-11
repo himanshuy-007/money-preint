@@ -284,6 +284,7 @@ if not config.app.get("hide_config", False):
             llm_provider_options = [
                 ("OpenAI", "openai"),
                 (aihubmix_label, "aihubmix"),
+                ("VoidAI", "voidai"),
                 ("Moonshot", "moonshot"),
                 ("Azure", "azure"),
                 ("Qwen", "qwen"),
@@ -379,6 +380,19 @@ if not config.app.get("hide_config", False):
                             - **稳定**: 无限并发，永远在线，集群部署于谷歌云，长期为众多知名应用提供高并发服务
                             - **能力完整**: 文本、图片生成、视频生成、TTS、STT、向量嵌入、Rerank，多模态场景全搞定
                             - **计费透明**: 按量付费，无会员无包月，免费模型可使用
+                            """
+
+            if llm_provider == "voidai":
+                if not llm_model_name:
+                    llm_model_name = "gpt-5.1"
+                if not llm_base_url:
+                    llm_base_url = "https://api.voidai.app/v1"
+                with llm_helper:
+                    tips = """
+                            ##### VoidAI Configuration
+                            - **API Key**: Get your key at [https://voidai.app](https://voidai.app)
+                            - **Base Url**: Fixed — `https://api.voidai.app/v1`
+                            - **Model Name**: Default `gpt-5.1`; check the VoidAI docs for available models
                             """
 
             if llm_provider == "moonshot":
@@ -662,6 +676,133 @@ if not config.app.get("hide_config", False):
             save_keys_to_config("coverr_api_keys", coverr_api_key)
 
 llm_provider = config.app.get("llm_provider", "").lower()
+
+# =============================================================================
+# ⚽ FIFA 2026 World Cup Mode
+# =============================================================================
+from app.services.fifa_presets import (
+    FIFA_PRESETS,
+    FIFA_VIDEO_DEFAULTS,
+    get_category_ids,
+    get_category_labels,
+    get_random_topic,
+)
+
+if "fifa_mode" not in st.session_state:
+    st.session_state["fifa_mode"] = False
+if "fifa_category" not in st.session_state:
+    st.session_state["fifa_category"] = get_category_ids()[0]
+if "fifa_subject_override" not in st.session_state:
+    st.session_state["fifa_subject_override"] = ""
+
+fifa_mode = st.checkbox(
+    "⚽ FIFA 2026 World Cup Mode",
+    value=st.session_state.get("fifa_mode", False),
+    key="fifa_mode_toggle",
+    help="Enable to access pre-built FIFA content presets optimised for YouTube Shorts",
+)
+st.session_state["fifa_mode"] = fifa_mode
+
+if fifa_mode:
+    with st.container(border=True):
+        st.markdown("### ⚽ FIFA 2026 Quick-Start")
+
+        fifa_cols = st.columns([1, 1, 1])
+
+        with fifa_cols[0]:
+            # Category selector
+            category_ids = get_category_ids()
+            category_options = [(FIFA_PRESETS[c]["label"], c) for c in category_ids]
+            category_labels = [label for label, _ in category_options]
+            category_map = {label: cid for label, cid in category_options}
+
+            saved_cat = st.session_state.get("fifa_category", category_ids[0])
+            saved_cat_idx = 0
+            for i, (_, cid) in enumerate(category_options):
+                if cid == saved_cat:
+                    saved_cat_idx = i
+                    break
+
+            selected_cat_label = st.selectbox(
+                "Content Category",
+                options=category_labels,
+                index=saved_cat_idx,
+                key="fifa_category_select",
+            )
+            selected_cat_id = category_map[selected_cat_label]
+            st.session_state["fifa_category"] = selected_cat_id
+            selected_preset = FIFA_PRESETS[selected_cat_id]
+
+            st.caption(f"_{selected_preset['description']}_")
+
+        with fifa_cols[1]:
+            # Subject picker
+            subjects = selected_preset["subjects"]
+            subject_options = ["(Custom topic)"] + subjects
+            selected_subject = st.selectbox(
+                "Video Topic",
+                options=subject_options,
+                index=1,
+                key="fifa_subject_select",
+            )
+
+            if selected_subject == "(Custom topic)":
+                custom_subject = st.text_input(
+                    "Enter your FIFA topic",
+                    value=st.session_state.get("fifa_subject_override", ""),
+                    key="fifa_custom_subject_input",
+                )
+                st.session_state["fifa_subject_override"] = custom_subject
+                final_subject = custom_subject
+            else:
+                final_subject = selected_subject
+
+        with fifa_cols[2]:
+            st.write("")  # spacer
+            st.write("")
+
+            # Random topic button
+            if st.button("🎲 Random FIFA Topic", key="fifa_random_btn", use_container_width=True):
+                rand_cat_id, rand_subject, _ = get_random_topic()
+                st.session_state["fifa_category"] = rand_cat_id
+                st.session_state["video_subject"] = rand_subject
+                final_subject = rand_subject
+                st.rerun()
+
+            # News-based topic button
+            if st.button("📰 Topic from Latest News", key="fifa_news_btn", use_container_width=True):
+                with st.spinner("Fetching FIFA news and categorising..."):
+                    try:
+                        from app.services.fifa_news import get_fresh_topics
+                        topics = get_fresh_topics(max_topics=1)
+                        if topics:
+                            topic = topics[0]
+                            st.session_state["fifa_category"] = topic["category"]
+                            st.session_state["video_subject"] = topic["video_subject"]
+                            st.session_state["video_script_prompt"] = topic.get("video_script_hint", "")
+                            final_subject = topic["video_subject"]
+                            st.success(f"📰 From {topic.get('source_name', 'news')}: {topic['source_headline']}")
+                            st.rerun()
+                        else:
+                            st.warning("No fresh FIFA news found — try again later or use a preset topic")
+                    except Exception as e:
+                        st.error(f"Failed to fetch news: {e}")
+
+        # Auto-fill session state with FIFA preset values
+        if final_subject:
+            st.session_state["video_subject"] = final_subject
+        st.session_state["video_terms"] = ", ".join(selected_preset["search_terms"])
+        st.session_state["custom_system_prompt"] = selected_preset["system_prompt"]
+        st.session_state["use_custom_system_prompt"] = True
+
+        st.info(
+            f"✅ Settings auto-filled for **{selected_cat_label}** — "
+            f"9:16 portrait, {selected_preset['paragraph_number']} paragraphs, "
+            f"voice: en-US-JennyNeural-Female"
+        )
+
+# =============================================================================
+
 panel = st.columns(3)
 left_panel = panel[0]
 middle_panel = panel[1]
